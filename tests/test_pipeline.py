@@ -6,7 +6,7 @@ from pathlib import Path
 
 from repo_to_promo.models import RenderConfig, RepoInfo
 from repo_to_promo.renderer import render_promo
-from repo_to_promo.scraper import load_local_repo, parse_github_url
+from repo_to_promo.scraper import _parse_github_html_meta, load_local_repo, parse_github_url
 from repo_to_promo.scriptgen import build_heuristic_script
 
 
@@ -144,3 +144,16 @@ def test_render_sanitizes_path_traversal_stem(tmp_path: Path) -> None:
     assert result.gif_path is not None and result.gif_path.is_file()
     assert result.gif_path.parent.resolve() == tmp_path.resolve()
     assert result.gif_path.name == "bad-name.gif"
+
+
+def test_parse_github_html_meta_extracts_description() -> None:
+    sample_html = """
+    <html><head>
+    <meta name="description" content="FastAPI framework, high performance, easy to learn - fastapi/fastapi">
+    </head><body>
+    <span itemprop="programmingLanguage">Python</span>
+    </body></html>
+    """
+    desc, lang = _parse_github_html_meta(sample_html, "fastapi", "fastapi")
+    assert desc == "FastAPI framework, high performance, easy to learn"
+    assert lang == "Python"

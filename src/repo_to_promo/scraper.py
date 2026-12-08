@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import re
 import subprocess
@@ -89,9 +90,7 @@ def fetch_github_repo(owner: str, repo: str, token: str | None = None) -> RepoIn
             if meta_resp.status_code == 404:
                 raise RepoFetchError(f"Repository '{owner}/{repo}' was not found on GitHub (404).")
             if meta_resp.status_code in (403, 429):
-                raise RepoFetchError(
-                    "GitHub API rate limit reached. Set GITHUB_TOKEN or pass a local repo path."
-                )
+                return _fetch_github_fallback(client, owner, repo)
             meta_resp.raise_for_status()
             data = meta_resp.json()
 
@@ -122,6 +121,79 @@ def fetch_github_repo(owner: str, repo: str, token: str | None = None) -> RepoIn
         topics=list(data.get("topics") or []),
         homepage=(data.get("homepage") or "").strip(),
         html_url=data.get("html_url", f"https://github.com/{owner}/{repo}"),
+        readme_text=readme_text,
+    )
+
+
+def _parse_github_html_meta(html_text: str, owner: str, repo: str) -> tuple[str, str]:
+    """Extract description and primary language from a public GitHub repo page."""
+    desc = ""
+    patterns = (
+        r'<meta\b[^>]*\bname=["\']description["\'][^>]*\bcontent=["\']([^"\']*)["\']',
+        r'<meta\b[^>]*\bcontent=["\']([^"\']*)["\'][^>]*\bname=["\']description["\']',
+    )
+    for pat in patterns:
+        match = re.search(pat, html_text, re.IGNORECASE)
+        if match:
+            desc = html.unescape(match.group(1)).strip()
+            break
+
+    suffix = f" - {owner}/{repo}"
+    if desc.endswith(suffix):
+        desc = desc[: -len(suffix)].strip()
+    contrib_marker = f"Contribute to {owner}/{repo} development by creating an account on GitHub."
+    if desc == contrib_marker or desc.endswith(contrib_marker):
+        desc = desc[: -len(contrib_marker)].strip()
+
+    language = "Code"
+    lang_match = re.search(
+        r'itemprop=["\']programmingLanguage["\'][^>]*>([^<]+)<',
+        html_text,
+        re.IGNORECASE,
+    )
+    if lang_match:
+        candidate = html.unescape(lang_match.group(1)).strip()
+        if candidate:
+            language = candidate
+
+    return desc, language
+
+
+def _fetch_github_fallback(client: httpx.Client, owner: str, repo: str) -> RepoInfo:
+    """Fallback when api.github.com is rate-limited using public web + raw README."""
+    web_headers = {"User-Agent": "repo-to-promo/0.1.0", "Accept": "text/html"}
+    page_url = f"https://github.com/{owner}/{repo}"
+    page_resp = client.get(page_url, headers=web_headers)
+    if page_resp.status_code == 404:
+        raise RepoFetchError(f"Repository '{owner}/{repo}' was not found on GitHub (404).")
+    if page_resp.status_code >= 400:
+        raise RepoFetchError(
+            "GitHub API rate limit reached and public fallback failed. "
+            "Set GITHUB_TOKEN or pass a local repo path."
+        )
+
+    description, language = _parse_github_html_meta(page_resp.text, owner, repo)
+
+    readme_text = ""
+    for readme_name in ("README.md", "readme.md", "README.rst", "README.txt"):
+        raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/HEAD/{readme_name}"
+        raw_resp = client.get(raw_url, headers={"User-Agent": "repo-to-promo/0.1.0"})
+        if raw_resp.status_code == 200:
+            readme_text = raw_resp.text
+            break
+
+    return RepoInfo(
+        owner=owner,
+        name=repo,
+        full_name=f"{owner}/{repo}",
+        description=description,
+        stars=0,
+        forks=0,
+        language=language,
+        license_name="Open Source",
+        topics=[],
+        homepage="",
+        html_url=page_url,
         readme_text=readme_text,
     )
 
@@ -172,6 +244,79 @@ def load_local_repo(path: Path) -> RepoInfo:
         topics=[],
         homepage="",
         html_url=html_url,
+        readme_text=readme_text,
+    )
+
+
+def _parse_github_html_meta(html_text: str, owner: str, repo: str) -> tuple[str, str]:
+    """Extract description and primary language from a public GitHub repo page."""
+    desc = ""
+    patterns = (
+        r'<meta\b[^>]*\bname=["\']description["\'][^>]*\bcontent=["\']([^"\']*)["\']',
+        r'<meta\b[^>]*\bcontent=["\']([^"\']*)["\'][^>]*\bname=["\']description["\']',
+    )
+    for pat in patterns:
+        match = re.search(pat, html_text, re.IGNORECASE)
+        if match:
+            desc = html.unescape(match.group(1)).strip()
+            break
+
+    suffix = f" - {owner}/{repo}"
+    if desc.endswith(suffix):
+        desc = desc[: -len(suffix)].strip()
+    contrib_marker = f"Contribute to {owner}/{repo} development by creating an account on GitHub."
+    if desc == contrib_marker or desc.endswith(contrib_marker):
+        desc = desc[: -len(contrib_marker)].strip()
+
+    language = "Code"
+    lang_match = re.search(
+        r'itemprop=["\']programmingLanguage["\'][^>]*>([^<]+)<',
+        html_text,
+        re.IGNORECASE,
+    )
+    if lang_match:
+        candidate = html.unescape(lang_match.group(1)).strip()
+        if candidate:
+            language = candidate
+
+    return desc, language
+
+
+def _fetch_github_fallback(client: httpx.Client, owner: str, repo: str) -> RepoInfo:
+    """Fallback when api.github.com is rate-limited using public web + raw README."""
+    web_headers = {"User-Agent": "repo-to-promo/0.1.0", "Accept": "text/html"}
+    page_url = f"https://github.com/{owner}/{repo}"
+    page_resp = client.get(page_url, headers=web_headers)
+    if page_resp.status_code == 404:
+        raise RepoFetchError(f"Repository '{owner}/{repo}' was not found on GitHub (404).")
+    if page_resp.status_code >= 400:
+        raise RepoFetchError(
+            "GitHub API rate limit reached and public fallback failed. "
+            "Set GITHUB_TOKEN or pass a local repo path."
+        )
+
+    description, language = _parse_github_html_meta(page_resp.text, owner, repo)
+
+    readme_text = ""
+    for readme_name in ("README.md", "readme.md", "README.rst", "README.txt"):
+        raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/HEAD/{readme_name}"
+        raw_resp = client.get(raw_url, headers={"User-Agent": "repo-to-promo/0.1.0"})
+        if raw_resp.status_code == 200:
+            readme_text = raw_resp.text
+            break
+
+    return RepoInfo(
+        owner=owner,
+        name=repo,
+        full_name=f"{owner}/{repo}",
+        description=description,
+        stars=0,
+        forks=0,
+        language=language,
+        license_name="Open Source",
+        topics=[],
+        homepage="",
+        html_url=page_url,
         readme_text=readme_text,
     )
 
