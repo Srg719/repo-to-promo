@@ -36,21 +36,33 @@ class RenderResult:
 
 @dataclass(slots=True)
 class _FontSet:
-    badge: ImageFont.FreeTypeFont | ImageFont.ImageFont
-    hero_title: ImageFont.FreeTypeFont | ImageFont.ImageFont
+    eyebrow: ImageFont.FreeTypeFont | ImageFont.ImageFont
     section_title: ImageFont.FreeTypeFont | ImageFont.ImageFont
     subtitle: ImageFont.FreeTypeFont | ImageFont.ImageFont
-    card_title: ImageFont.FreeTypeFont | ImageFont.ImageFont
+    row_title: ImageFont.FreeTypeFont | ImageFont.ImageFont
     body: ImageFont.FreeTypeFont | ImageFont.ImageFont
-    pill: ImageFont.FreeTypeFont | ImageFont.ImageFont
     mono: ImageFont.FreeTypeFont | ImageFont.ImageFont
     mono_bold: ImageFont.FreeTypeFont | ImageFont.ImageFont
+    mono_small: ImageFont.FreeTypeFont | ImageFont.ImageFont
+    button: ImageFont.FreeTypeFont | ImageFont.ImageFont
 
 
 def ease_out_cubic(t: float) -> float:
     """Smooth deceleration curve clamped to [0, 1]."""
     clamped = max(0.0, min(1.0, t))
     return 1.0 - (1.0 - clamped) ** 3
+
+
+def ease_out_quart(t: float) -> float:
+    """Crisp, composed deceleration curve clamped to [0, 1]."""
+    clamped = max(0.0, min(1.0, t))
+    return 1.0 - (1.0 - clamped) ** 4
+
+
+def ease_in_out_cubic(t: float) -> float:
+    """Symmetric easing curve for scene cross-dissolves."""
+    x = max(0.0, min(1.0, t))
+    return 4.0 * x * x * x if x < 0.5 else 1.0 - ((-2.0 * x + 2.0) ** 3) / 2.0
 
 
 def lerp_color(c1: tuple[int, int, int], c2: tuple[int, int, int], t: float) -> tuple[int, int, int]:
@@ -70,9 +82,9 @@ def wrap_text(
     max_width: int,
     max_lines: int = 4,
 ) -> list[str]:
-    """Wrap text by pixel width so it never overflows cards."""
+    """Wrap text by pixel width so it never overflows surfaces."""
     words = text.split()
-    if not words:
+    if not words or max_width <= 20:
         return []
 
     lines: list[str] = []
@@ -92,7 +104,6 @@ def wrap_text(
     if len(lines) > max_lines:
         lines = lines[:max_lines]
 
-    # Ellipsize last line if text was clipped or single word exceeded max_width
     if len(lines) == max_lines and len(" ".join(lines).split()) < len(words):
         last = lines[-1]
         while last and draw.textlength(f"{last}...", font=font) > max_width:
@@ -102,39 +113,25 @@ def wrap_text(
 
 
 def _build_background(width: int, height: int, theme: ThemePalette) -> Image.Image:
-    """Pre-render subtle vertical gradient and dot-grid once per video."""
-    t_vals = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None, None]
-    top = np.array(theme.bg_top, dtype=np.float32)[None, None, :]
-    bottom = np.array(theme.bg_bottom, dtype=np.float32)[None, None, :]
-    gradient = (top * (1.0 - t_vals) + bottom * t_vals).astype(np.uint8)
-    full_arr = np.broadcast_to(gradient, (height, width, 3)).copy()
-
-    img = Image.fromarray(full_arr, mode="RGB")
-    draw = ImageDraw.Draw(img)
-    step = max(28, min(width, height) // 20)
-    dot_r = max(1, min(width, height) // 520)
-    for y in range(step // 2, height, step):
-        for x in range(step // 2, width, step):
-            draw.ellipse((x - dot_r, y - dot_r, x + dot_r, y + dot_r), fill=theme.dot_grid)
-    return img
+    """Pre-render quiet neutral canvas once per video."""
+    return Image.new("RGB", (width, height), theme.bg_top)
 
 
 def _build_fonts(width: int, height: int) -> _FontSet:
     base = min(width, height)
-    scale = max(0.35, base / 720.0)
-    # Slightly tighten font sizes in tall 9:16 portrait mode so lines breathe
+    scale = max(0.28, base / 720.0)
     if height > width:
-        scale *= 0.90
+        scale *= 0.88
     return _FontSet(
-        badge=load_font(max(10, int(17 * scale)), bold=True),
-        hero_title=load_font(max(20, int(62 * scale)), bold=True),
-        section_title=load_font(max(16, int(40 * scale)), bold=True),
-        subtitle=load_font(max(12, int(28 * scale)), bold=False),
-        card_title=load_font(max(12, int(24 * scale)), bold=True),
-        body=load_font(max(10, int(20 * scale)), bold=False),
-        pill=load_font(max(10, int(19 * scale)), bold=True),
-        mono=load_font(max(10, int(20 * scale)), bold=False, mono=True),
-        mono_bold=load_font(max(10, int(20 * scale)), bold=True, mono=True),
+        eyebrow=load_font(max(10, int(18 * scale)), bold=False, mono=True),
+        section_title=load_font(max(14, int(36 * scale)), bold=True),
+        subtitle=load_font(max(11, int(23 * scale)), bold=False),
+        row_title=load_font(max(11, int(22 * scale)), bold=True),
+        body=load_font(max(10, int(18 * scale)), bold=False),
+        mono=load_font(max(10, int(18 * scale)), bold=False, mono=True),
+        mono_bold=load_font(max(10, int(18 * scale)), bold=True, mono=True),
+        mono_small=load_font(max(9, int(15 * scale)), bold=False, mono=True),
+        button=load_font(max(10, int(19 * scale)), bold=True),
     )
 
 
@@ -161,7 +158,7 @@ def _draw_check_icon(
     y: float,
     size: float,
     color: tuple[int, int, int],
-    width_px: int = 3,
+    width_px: int = 2,
 ) -> None:
     """Draw a crisp vector checkmark."""
     p1 = (x, y + size * 0.55)
@@ -172,7 +169,7 @@ def _draw_check_icon(
 
 def _line_height(draw: ImageDraw.ImageDraw, font: ImageFont.FreeTypeFont | ImageFont.ImageFont) -> int:
     bbox = draw.textbbox((0, 0), "Ag", font=font)
-    return max(12, int((bbox[3] - bbox[1]) * 1.32))
+    return max(12, int((bbox[3] - bbox[1]) * 1.36))
 
 
 def _fit_title_font(
@@ -181,64 +178,52 @@ def _fit_title_font(
     max_width: int,
     base_size: int,
 ) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    size = base_size
-    while size > 18:
+    size = max(16, base_size)
+    while size > 16:
         font = load_font(size, bold=True)
         if draw.textlength(text, font=font) <= max_width:
             return font
         size = int(size * 0.88)
-    return load_font(18, bold=True)
+    return load_font(16, bold=True)
 
 
-def _draw_pill(
-    draw: ImageDraw.ImageDraw,
-    cx: float,
-    cy: float,
-    text: str,
-    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
-    bg: tuple[int, int, int],
-    fg: tuple[int, int, int],
-    border: tuple[int, int, int] | None = None,
-    pad_x: int = 18,
-    pad_y: int = 10,
-    with_star: bool = False,
-) -> None:
-    text_w = draw.textlength(text, font=font)
-    bbox = draw.textbbox((0, 0), "Ag", font=font)
-    text_h = bbox[3] - bbox[1]
-    icon_w = int(text_h * 1.15) if with_star else 0
-    total_w = text_w + icon_w + pad_x * 2
-    total_h = text_h + pad_y * 2
-    x0 = cx - total_w / 2
-    y0 = cy - total_h / 2
-    x1 = cx + total_w / 2
-    y1 = cy + total_h / 2
-    radius = total_h / 2
-    draw.rounded_rectangle(
-        (x0, y0, x1, y1),
-        radius=radius,
-        fill=bg,
-        outline=border,
-        width=max(1, int(total_h * 0.04)) if border else 0,
-    )
-    text_x = x0 + pad_x + icon_w
-    if with_star:
-        _draw_star_icon(draw, x0 + pad_x + icon_w * 0.38, cy, text_h * 0.42, fg)
-    draw.text((text_x, y0 + pad_y - bbox[1] * 0.15), text, font=font, fill=fg)
-
-
-def _draw_progress_bar(
+def _draw_chrome_hud(
     draw: ImageDraw.ImageDraw,
     width: int,
     height: int,
+    scene_num: int,
+    total_scenes: int,
     progress: float,
     theme: ThemePalette,
+    fonts: _FontSet,
 ) -> None:
-    bar_h = max(3, height // 150)
+    """Draw signature top-right mono scene index and bottom hairline scrubber."""
+    margin_x = max(16, int(width * 0.06))
+    margin_y = max(12, int(height * 0.05))
+    label = f"0{scene_num} / 0{total_scenes}"
+    lw = draw.textlength(label, font=fonts.mono_small)
+    draw.text((width - margin_x - lw, margin_y), label, font=fonts.mono_small, fill=theme.text_muted)
+
+    bar_h = max(2, height // 240)
     draw.rectangle((0, height - bar_h, width, height), fill=theme.card_border)
     fill_w = int(width * max(0.0, min(1.0, progress)))
     if fill_w > 0:
         draw.rectangle((0, height - bar_h, fill_w, height), fill=theme.accent_primary)
+
+
+def _build_meta_line(script: PromoScript) -> str:
+    parts: list[str] = []
+    if "language" in script.stats:
+        parts.append(script.stats["language"])
+    if "license" in script.stats:
+        parts.append(script.stats["license"])
+    if "stars" in script.stats:
+        stars = script.stats["stars"].replace("★", "").strip()
+        parts.append(f"{stars} stars")
+    if "forks" in script.stats:
+        forks = script.stats["forks"].replace("⑂", "").strip()
+        parts.append(f"{forks} forks")
+    return "  ·  ".join(parts) if parts else script.repo_url
 
 
 def _render_hero_scene(
@@ -250,102 +235,137 @@ def _render_hero_scene(
 ) -> None:
     draw = ImageDraw.Draw(img)
     w, h = img.size
-    cx = w / 2
-    ease = ease_out_cubic(min(1.0, scene_t / 0.35))
-    slide_y = int((1.0 - ease) * (h * 0.05))
-    muted_fg = lerp_color(theme.bg_top, theme.text_muted, ease)
-    primary_fg = lerp_color(theme.bg_top, theme.text_primary, ease)
+    margin_x = max(20, int(w * 0.06))
+    is_wide = w > h
 
-    # Top pill badge
-    _draw_pill(
-        draw,
-        cx,
-        h * 0.24 + slide_y,
-        "OPEN SOURCE LAUNCH",
-        fonts.badge,
-        bg=theme.badge_bg,
-        fg=theme.badge_text,
-        border=theme.accent_primary,
-        pad_x=max(12, w // 60),
-        pad_y=max(6, h // 90),
+    e1 = ease_out_quart(min(1.0, scene_t / 0.28))
+    e2 = ease_out_quart(max(0.0, min(1.0, (scene_t - 0.10) / 0.30)))
+    e3 = ease_out_quart(max(0.0, min(1.0, (scene_t - 0.18) / 0.34)))
+    rise = max(6, int(h * 0.022))
+
+    if is_wide:
+        left_w = int(w * 0.50)
+        left_x = margin_x
+        top_y = int(h * 0.24)
+    else:
+        left_w = w - margin_x * 2
+        left_x = margin_x
+        top_y = int(h * 0.16)
+
+    # Eyebrow: owner / repo in quiet mono
+    eyebrow = script.full_name.replace("/", " / ")
+    draw.text(
+        (left_x, top_y + int((1.0 - e1) * rise)),
+        eyebrow,
+        font=fonts.eyebrow,
+        fill=lerp_color(theme.bg_top, theme.text_muted, e1),
     )
 
-    # Bold repo title auto-fitted to width
-    title_font = _fit_title_font(draw, script.repo_name, int(w * 0.84), int(min(w, h) * 0.095))
-    title_w = draw.textlength(script.repo_name, font=title_font)
+    # Repo title
+    title_font = _fit_title_font(draw, script.repo_name, left_w, int(min(w, h) * 0.088))
     title_bbox = draw.textbbox((0, 0), script.repo_name, font=title_font)
     title_h = title_bbox[3] - title_bbox[1]
-    title_y = h * 0.36 + slide_y
-    draw.text((cx - title_w / 2, title_y), script.repo_name, font=title_font, fill=primary_fg)
-
-    # Subtle accent underline growing outward
-    line_half = (min(w * 0.32, max(title_w * 0.5, w * 0.14))) * ease_out_cubic(min(1.0, scene_t / 0.45))
-    underline_y = title_y + title_h + max(12, h // 48)
-    draw.rounded_rectangle(
-        (cx - line_half, underline_y, cx + line_half, underline_y + max(3, h // 180)),
-        radius=3,
-        fill=theme.accent_primary,
+    title_y = top_y + _line_height(draw, fonts.eyebrow) + max(8, h // 60) + int((1.0 - e1) * rise)
+    draw.text(
+        (left_x, title_y),
+        script.repo_name,
+        font=title_font,
+        fill=lerp_color(theme.bg_top, theme.text_primary, e1),
     )
 
     # Tagline
-    tag_lines = wrap_text(draw, script.tagline, fonts.subtitle, int(w * 0.78), max_lines=2)
-    lh = _line_height(draw, fonts.subtitle)
-    tag_y = underline_y + max(20, h // 28)
+    tag_lines = wrap_text(draw, script.tagline, fonts.subtitle, left_w, max_lines=3)
+    tag_lh = _line_height(draw, fonts.subtitle)
+    tag_y = title_y + title_h + max(14, h // 36) + int((1.0 - e2) * rise)
+    tag_fg = lerp_color(theme.bg_top, theme.text_secondary, e2)
     for idx, line in enumerate(tag_lines):
-        lw = draw.textlength(line, font=fonts.subtitle)
-        draw.text((cx - lw / 2, tag_y + idx * lh), line, font=fonts.subtitle, fill=muted_fg)
+        draw.text((left_x, tag_y + idx * tag_lh), line, font=fonts.subtitle, fill=tag_fg)
 
-    # Stats pills row
-    pill_items: list[tuple[str, bool]] = []
-    if "stars" in script.stats:
-        pill_items.append((script.stats["stars"].replace("★", "").strip(), True))
-    if "forks" in script.stats:
-        pill_items.append((f"Forks {script.stats['forks'].replace('⑂', '').strip()}", False))
-    if "language" in script.stats:
-        pill_items.append((script.stats["language"], False))
-    if "license" in script.stats:
-        pill_items.append((script.stats["license"], False))
+    # Quiet mono meta row
+    meta_text = _build_meta_line(script)
+    meta_y = tag_y + len(tag_lines) * tag_lh + max(16, h // 32) + int((1.0 - e2) * rise)
+    draw.text(
+        (left_x, meta_y),
+        meta_text,
+        font=fonts.mono_small,
+        fill=lerp_color(theme.bg_top, theme.text_muted, e2),
+    )
 
-    if pill_items:
-        pills_ease = ease_out_cubic(max(0.0, min(1.0, (scene_t - 0.18) / 0.35)))
-        if pills_ease > 0.05:
-            pill_y = h * 0.76 + int((1.0 - pills_ease) * (h * 0.03))
-            pad_x = max(12, w // 70)
-            pad_y = max(6, h // 100)
-            gap = max(10, w // 65)
-            widths = [
-                draw.textlength(txt, font=fonts.pill) + pad_x * 2 + (22 if star else 0)
-                for txt, star in pill_items
-            ]
-            # Wrap into 2 rows if portrait or narrow
-            if sum(widths) + gap * (len(widths) - 1) > w * 0.86 and len(pill_items) > 2:
-                rows = [pill_items[:2], pill_items[2:]]
-            else:
-                rows = [pill_items]
+    # Preview window on right (16:9) or below (1:1 / 9:16)
+    if e3 <= 0.03:
+        return
 
-            for r_idx, row in enumerate(rows):
-                r_widths = [
-                    draw.textlength(txt, font=fonts.pill) + pad_x * 2 + (22 if star else 0)
-                    for txt, star in row
-                ]
-                total_row_w = sum(r_widths) + gap * (len(row) - 1)
-                cursor_x = cx - total_row_w / 2
-                row_y = pill_y + r_idx * max(36, h // 16)
-                for (txt, star), pw in zip(row, r_widths):
-                    _draw_pill(
-                        draw,
-                        cursor_x + pw / 2,
-                        row_y,
-                        txt,
-                        fonts.pill,
-                        bg=theme.card_bg,
-                        fg=lerp_color(theme.bg_top, theme.text_primary, pills_ease),
-                        border=theme.card_border,
-                        pad_x=pad_x,
-                        pad_y=pad_y,
-                        with_star=star,
-                    )
-                    cursor_x += pw + gap
+    if is_wide:
+        card_x = left_x + left_w + max(20, int(w * 0.04))
+        card_w = w - margin_x - card_x
+        card_h = int(h * 0.44)
+        card_y = (h - card_h) // 2 + int((1.0 - e3) * rise)
+    else:
+        card_x = margin_x
+        card_w = w - margin_x * 2
+        card_y = meta_y + _line_height(draw, fonts.mono_small) + max(24, h // 24) + int((1.0 - e3) * rise)
+        card_h = min(int(h * 0.28), h - card_y - max(28, int(h * 0.08)))
+
+    if card_w < 120 or card_h < 80:
+        return
+
+    radius = max(8, min(w, h) // 56)
+    border_c = lerp_color(theme.bg_top, theme.card_border, e3)
+    surface_c = lerp_color(theme.bg_top, theme.terminal_bg, e3)
+    header_c = lerp_color(theme.bg_top, theme.terminal_header, e3)
+
+    draw.rounded_rectangle(
+        (card_x, card_y, card_x + card_w, card_y + card_h),
+        radius=radius,
+        fill=surface_c,
+        outline=border_c,
+        width=1,
+    )
+    header_h = max(20, int(card_h * 0.14))
+    draw.rounded_rectangle((card_x, card_y, card_x + card_w, card_y + header_h), radius=radius, fill=header_c)
+    draw.rectangle((card_x, card_y + header_h // 2, card_x + card_w, card_y + header_h), fill=header_c)
+    draw.line((card_x, card_y + header_h, card_x + card_w, card_y + header_h), fill=border_c, width=1)
+
+    # Signature live status dot + label in preview header
+    dot_r = max(3, header_h // 7)
+    dot_x = card_x + max(12, card_w // 22)
+    dot_y = card_y + header_h // 2
+    draw.ellipse((dot_x - dot_r, dot_y - dot_r, dot_x + dot_r, dot_y + dot_r), fill=theme.terminal_green)
+    hdr_txt = "cli preview"
+    ht_bbox = draw.textbbox((0, 0), hdr_txt, font=fonts.mono_small)
+    draw.text(
+        (dot_x + dot_r * 3, dot_y - (ht_bbox[3] - ht_bbox[1]) / 2 - 1),
+        hdr_txt,
+        font=fonts.mono_small,
+        fill=lerp_color(theme.bg_top, theme.text_muted, e3),
+    )
+
+    pad = max(12, int(card_w * 0.06))
+    cmd_y = card_y + header_h + max(16, int(card_h * 0.14))
+    lh = _line_height(draw, fonts.mono)
+    _draw_terminal_cmd_line(
+        draw,
+        card_x + pad,
+        cmd_y,
+        script.install_cmd,
+        theme,
+        fonts,
+        card_w - pad * 2,
+        show_cursor=False,
+        fade=e3,
+    )
+    if card_h > header_h + lh * 3:
+        out_y = cmd_y + int(lh * 1.4)
+        out_line = script.terminal_output[0].lstrip("✓ ").strip() if script.terminal_output else "Ready"
+        wrapped = wrap_text(draw, out_line, fonts.mono_small, card_w - pad * 2 - 18, max_lines=1)
+        if wrapped:
+            _draw_check_icon(draw, card_x + pad, out_y + 3, max(8, int(lh * 0.48)), theme.terminal_green)
+            draw.text(
+                (card_x + pad + 18, out_y),
+                wrapped[0],
+                font=fonts.mono_small,
+                fill=lerp_color(surface_c, theme.terminal_text, e3),
+            )
 
 
 def _render_hook_scene(
@@ -357,50 +377,45 @@ def _render_hook_scene(
 ) -> None:
     draw = ImageDraw.Draw(img)
     w, h = img.size
-    ease = ease_out_cubic(min(1.0, scene_t / 0.35))
-    slide_y = int((1.0 - ease) * (h * 0.06))
+    margin_x = max(24, int(w * 0.10))
+    content_w = w - margin_x * 2
+    rise = max(6, int(h * 0.02))
 
-    card_w = int(w * 0.82)
-    card_h = int(h * 0.48)
-    x0 = (w - card_w) // 2
-    y0 = (h - card_h) // 2 + slide_y
-    x1 = x0 + card_w
-    y1 = y0 + card_h
-    radius = max(14, min(w, h) // 36)
+    label_e = ease_out_quart(min(1.0, scene_t / 0.25))
+    rule_e = ease_out_quart(min(1.0, scene_t / 0.38))
 
-    draw.rounded_rectangle(
-        (x0, y0, x1, y1),
-        radius=radius,
-        fill=theme.card_bg,
-        outline=theme.card_border,
-        width=max(2, min(w, h) // 360),
-    )
-
-    # Top accent bar inside card
-    bar_w = int((card_w - radius * 2) * ease)
-    draw.rounded_rectangle(
-        (x0 + radius, y0 + max(10, h // 60), x0 + radius + bar_w, y0 + max(14, h // 48)),
-        radius=3,
-        fill=theme.accent_secondary,
-    )
-
-    label = f"WHY {script.repo_name.upper()}"
-    label_w = draw.textlength(label, font=fonts.badge)
-    draw.text(
-        (w / 2 - label_w / 2, y0 + card_h * 0.20),
-        label,
-        font=fonts.badge,
-        fill=lerp_color(theme.card_bg, theme.accent_primary, ease),
-    )
-
-    hook_lines = wrap_text(draw, script.hook, fonts.section_title, int(card_w * 0.86), max_lines=4)
+    hook_lines = wrap_text(draw, script.hook, fonts.section_title, content_w - 24, max_lines=4)
     lh = _line_height(draw, fonts.section_title)
-    total_text_h = len(hook_lines) * lh
-    start_y = y0 + card_h * 0.56 - total_text_h / 2
-    text_fg = lerp_color(theme.card_bg, theme.text_primary, ease)
+    total_h = len(hook_lines) * lh + _line_height(draw, fonts.eyebrow) + max(16, h // 40)
+    top_y = int((h - total_h) * 0.48)
+
+    # Vertical 2px accent rule on left edge
+    rule_x = margin_x
+    rule_h = int(total_h * rule_e)
+    draw.rectangle(
+        (rule_x, top_y, rule_x + max(2, w // 420), top_y + rule_h),
+        fill=theme.accent_primary,
+    )
+
+    text_x = rule_x + max(16, w // 48)
+    draw.text(
+        (text_x, top_y + int((1.0 - label_e) * rise)),
+        "Overview",
+        font=fonts.eyebrow,
+        fill=lerp_color(theme.bg_top, theme.text_muted, label_e),
+    )
+
+    line_start_y = top_y + _line_height(draw, fonts.eyebrow) + max(12, h // 48)
     for idx, line in enumerate(hook_lines):
-        lw = draw.textlength(line, font=fonts.section_title)
-        draw.text((w / 2 - lw / 2, start_y + idx * lh), line, font=fonts.section_title, fill=text_fg)
+        lt = ease_out_quart(max(0.0, min(1.0, (scene_t - 0.08 - idx * 0.07) / 0.28)))
+        if lt <= 0.02:
+            continue
+        draw.text(
+            (text_x, line_start_y + idx * lh + int((1.0 - lt) * (rise * 0.7))),
+            line,
+            font=fonts.section_title,
+            fill=lerp_color(theme.bg_top, theme.text_primary, lt),
+        )
 
 
 def _render_features_scene(
@@ -412,121 +427,112 @@ def _render_features_scene(
 ) -> None:
     draw = ImageDraw.Draw(img)
     w, h = img.size
-    header_ease = ease_out_cubic(min(1.0, scene_t / 0.25))
+    margin_x = max(20, int(w * 0.08))
+    header_e = ease_out_quart(min(1.0, scene_t / 0.22))
+    rise = max(6, int(h * 0.018))
 
-    heading = "KEY CAPABILITIES"
-    hw = draw.textlength(heading, font=fonts.badge)
+    header_y = int(h * 0.14) + int((1.0 - header_e) * rise)
     draw.text(
-        (w / 2 - hw / 2, h * 0.11),
-        heading,
-        font=fonts.badge,
-        fill=lerp_color(theme.bg_top, theme.accent_primary, header_ease),
+        (margin_x, header_y),
+        "Features",
+        font=fonts.eyebrow,
+        fill=lerp_color(theme.bg_top, theme.text_muted, header_e),
     )
 
-    sub = f"Built inside {script.repo_name}"
-    sw = draw.textlength(sub, font=fonts.section_title)
+    title_y = header_y + _line_height(draw, fonts.eyebrow) + max(4, h // 120)
+    sub = f"Inside {script.repo_name}"
     draw.text(
-        (w / 2 - sw / 2, h * 0.16),
+        (margin_x, title_y),
         sub,
         font=fonts.section_title,
-        fill=lerp_color(theme.bg_top, theme.text_primary, header_ease),
+        fill=lerp_color(theme.bg_top, theme.text_primary, header_e),
+    )
+
+    # Single clean editorial table surface with 3 hairline-separated rows
+    panel_x0 = margin_x
+    panel_x1 = w - margin_x
+    panel_y0 = title_y + _line_height(draw, fonts.section_title) + max(16, h // 30)
+    panel_h = min(int(h * 0.56), h - panel_y0 - max(28, int(h * 0.09)))
+    panel_y1 = panel_y0 + panel_h
+    radius = max(10, min(w, h) // 48)
+
+    panel_e = ease_out_quart(min(1.0, scene_t / 0.25))
+    draw.rounded_rectangle(
+        (panel_x0, panel_y0, panel_x1, panel_y1),
+        radius=radius,
+        fill=lerp_color(theme.bg_top, theme.card_bg, panel_e),
+        outline=lerp_color(theme.bg_top, theme.card_border, panel_e),
+        width=1,
     )
 
     features = script.features[:3]
+    row_h = panel_h / 3.0
+    pad_x = max(16, int((panel_x1 - panel_x0) * 0.04))
+    idx_col_w = max(28, int(draw.textlength("03", font=fonts.mono_bold) + pad_x))
     is_portrait = h > w
-    radius = max(12, min(w, h) // 42)
-    border_w = max(2, min(w, h) // 400)
 
-    if is_portrait:
-        card_w = int(w * 0.84)
-        card_h = int(h * 0.17)
-        gap_y = int(h * 0.03)
-        start_y = int(h * 0.28)
-        for idx, (title, detail) in enumerate(features):
-            local_t = ease_out_cubic(max(0.0, min(1.0, (scene_t - idx * 0.16) / 0.28)))
-            if local_t <= 0.02:
-                continue
-            x0 = (w - card_w) // 2 + int((1.0 - local_t) * w * 0.08)
-            y0 = start_y + idx * (card_h + gap_y)
-            _draw_feature_card(
-                draw, x0, y0, card_w, card_h, idx + 1, title, detail, theme, fonts, local_t, radius, border_w
-            )
-    else:
-        margin_x = int(w * 0.06)
-        gap_x = int(w * 0.025)
-        card_w = (w - margin_x * 2 - gap_x * 2) // 3
-        card_h = int(h * 0.50)
-        y_base = int(h * 0.30)
-        for idx, (title, detail) in enumerate(features):
-            local_t = ease_out_cubic(max(0.0, min(1.0, (scene_t - idx * 0.16) / 0.28)))
-            if local_t <= 0.02:
-                continue
-            x0 = margin_x + idx * (card_w + gap_x)
-            y0 = y_base + int((1.0 - local_t) * h * 0.08)
-            _draw_feature_card(
-                draw, x0, y0, card_w, card_h, idx + 1, title, detail, theme, fonts, local_t, radius, border_w
+    # Track which row is currently active for the moving left accent tick
+    active_row = 0
+    for i in range(3):
+        if scene_t >= i * 0.18:
+            active_row = i
+
+    for idx, (title, detail) in enumerate(features):
+        ry0 = int(panel_y0 + idx * row_h)
+        ry1 = int(panel_y0 + (idx + 1) * row_h)
+        if idx > 0:
+            draw.line((panel_x0, ry0, panel_x1, ry0), fill=theme.card_border, width=1)
+
+        row_e = ease_out_quart(max(0.0, min(1.0, (scene_t - 0.08 - idx * 0.18) / 0.26)))
+        if row_e <= 0.02:
+            continue
+
+        row_slide = int((1.0 - row_e) * (rise * 0.6))
+        is_active = idx == active_row
+        if is_active:
+            tick_h = max(12, int(row_h * 0.44))
+            tick_y0 = ry0 + int((row_h - tick_h) / 2)
+            draw.rectangle(
+                (panel_x0, tick_y0, panel_x0 + max(3, w // 320), tick_y0 + tick_h),
+                fill=theme.accent_primary,
             )
 
+        num_fg = lerp_color(theme.card_bg, theme.accent_primary if is_active else theme.text_muted, row_e)
+        title_fg = lerp_color(theme.card_bg, theme.text_primary, row_e)
+        detail_fg = lerp_color(theme.card_bg, theme.text_secondary, row_e)
 
-def _draw_feature_card(
-    draw: ImageDraw.ImageDraw,
-    x0: int,
-    y0: int,
-    card_w: int,
-    card_h: int,
-    number: int,
-    title: str,
-    detail: str,
-    theme: ThemePalette,
-    fonts: _FontSet,
-    alpha: float,
-    radius: int,
-    border_w: int,
-) -> None:
-    draw.rounded_rectangle(
-        (x0, y0, x0 + card_w, y0 + card_h),
-        radius=radius,
-        fill=theme.card_bg,
-        outline=theme.card_border,
-        width=border_w,
-    )
-    pad = max(14, int(card_w * 0.09))
-    badge_size = max(24, int(min(card_w, card_h) * 0.14))
-    draw.rounded_rectangle(
-        (x0 + pad, y0 + pad, x0 + pad + badge_size, y0 + pad + badge_size),
-        radius=max(6, badge_size // 4),
-        fill=theme.badge_bg,
-        outline=theme.accent_primary,
-        width=1,
-    )
-    num_txt = f"0{number}"
-    nw = draw.textlength(num_txt, font=fonts.badge)
-    nbbox = draw.textbbox((0, 0), num_txt, font=fonts.badge)
-    nh = nbbox[3] - nbbox[1]
-    draw.text(
-        (x0 + pad + (badge_size - nw) / 2, y0 + pad + (badge_size - nh) / 2 - 2),
-        num_txt,
-        font=fonts.badge,
-        fill=theme.badge_text,
-    )
+        text_x = panel_x0 + pad_x + idx_col_w
+        if is_portrait:
+            text_w = panel_x1 - pad_x - text_x
+            t_lines = wrap_text(draw, title, fonts.row_title, text_w, max_lines=1)
+            tlh = _line_height(draw, fonts.row_title)
+            ty = ry0 + int(row_h * 0.22) + row_slide
+            draw.text((panel_x0 + pad_x, ty + 2), f"0{idx + 1}", font=fonts.mono_bold, fill=num_fg)
+            if t_lines:
+                draw.text((text_x, ty), t_lines[0], font=fonts.row_title, fill=title_fg)
+            d_lines = wrap_text(draw, detail, fonts.body, text_w, max_lines=2)
+            dlh = _line_height(draw, fonts.body)
+            dy = ty + tlh + 4
+            for di, dline in enumerate(d_lines):
+                if dy + (di + 1) * dlh <= ry1 - 6:
+                    draw.text((text_x, dy + di * dlh), dline, font=fonts.body, fill=detail_fg)
+        else:
+            title_col_w = int((panel_x1 - text_x - pad_x) * 0.36)
+            detail_x = text_x + title_col_w + pad_x // 2
+            detail_w = panel_x1 - pad_x - detail_x
 
-    title_fg = lerp_color(theme.card_bg, theme.text_primary, alpha)
-    muted_fg = lerp_color(theme.card_bg, theme.text_muted, alpha)
-    text_max_w = card_w - pad * 2
+            t_lines = wrap_text(draw, title, fonts.row_title, title_col_w, max_lines=2)
+            tlh = _line_height(draw, fonts.row_title)
+            ty = ry0 + int((row_h - len(t_lines) * tlh) / 2) + row_slide
+            draw.text((panel_x0 + pad_x, ty + 2), f"0{idx + 1}", font=fonts.mono_bold, fill=num_fg)
+            for ti, tline in enumerate(t_lines):
+                draw.text((text_x, ty + ti * tlh), tline, font=fonts.row_title, fill=title_fg)
 
-    title_lines = wrap_text(draw, title, fonts.card_title, text_max_w, max_lines=2)
-    tlh = _line_height(draw, fonts.card_title)
-    title_y = y0 + pad + badge_size + max(12, card_h // 14)
-    for i, line in enumerate(title_lines):
-        draw.text((x0 + pad, title_y + i * tlh), line, font=fonts.card_title, fill=title_fg)
-
-    detail_lines = wrap_text(draw, detail, fonts.body, text_max_w, max_lines=4)
-    dlh = _line_height(draw, fonts.body)
-    detail_y = title_y + len(title_lines) * tlh + max(8, card_h // 20)
-    for i, line in enumerate(detail_lines):
-        if detail_y + (i + 1) * dlh > y0 + card_h - pad // 2:
-            break
-        draw.text((x0 + pad, detail_y + i * dlh), line, font=fonts.body, fill=muted_fg)
+            d_lines = wrap_text(draw, detail, fonts.body, detail_w, max_lines=2)
+            dlh = _line_height(draw, fonts.body)
+            dy = ry0 + int((row_h - len(d_lines) * dlh) / 2) + row_slide
+            for di, dline in enumerate(d_lines):
+                draw.text((detail_x, dy + di * dlh), dline, font=fonts.body, fill=detail_fg)
 
 
 def _render_terminal_scene(
@@ -538,98 +544,140 @@ def _render_terminal_scene(
 ) -> None:
     draw = ImageDraw.Draw(img)
     w, h = img.size
-    ease = ease_out_cubic(min(1.0, scene_t / 0.25))
+    margin_x = max(20, int(w * 0.08))
+    ease = ease_out_quart(min(1.0, scene_t / 0.22))
+    rise = max(6, int(h * 0.018))
 
-    heading = "QUICKSTART IN SECONDS"
-    hw = draw.textlength(heading, font=fonts.badge)
+    head_y = int(h * 0.12) + int((1.0 - ease) * rise)
     draw.text(
-        (w / 2 - hw / 2, h * 0.11),
-        heading,
-        font=fonts.badge,
-        fill=lerp_color(theme.bg_top, theme.accent_secondary, ease),
+        (margin_x, head_y),
+        "Quickstart",
+        font=fonts.eyebrow,
+        fill=lerp_color(theme.bg_top, theme.text_muted, ease),
     )
 
-    win_w = int(w * 0.84)
-    win_h = int(h * 0.62)
-    x0 = (w - win_w) // 2
-    y0 = int(h * 0.20) + int((1.0 - ease) * h * 0.05)
-    x1 = x0 + win_w
-    y1 = y0 + win_h
-    radius = max(12, min(w, h) // 42)
-    header_h = max(28, int(win_h * 0.11))
+    win_x0 = margin_x
+    win_x1 = w - margin_x
+    win_w = win_x1 - win_x0
+    win_y0 = head_y + _line_height(draw, fonts.eyebrow) + max(12, h // 48)
+    win_h = min(int(h * 0.64), h - win_y0 - max(28, int(h * 0.09)))
+    win_y1 = win_y0 + win_h
+    radius = max(10, min(w, h) // 48)
+    header_h = max(24, int(win_h * 0.10))
 
     draw.rounded_rectangle(
-        (x0, y0, x1, y1),
+        (win_x0, win_y0, win_x1, win_y1),
         radius=radius,
         fill=theme.terminal_bg,
         outline=theme.card_border,
-        width=max(2, min(w, h) // 360),
+        width=1,
     )
-    draw.rounded_rectangle(
-        (x0, y0, x1, y0 + header_h),
-        radius=radius,
-        fill=theme.terminal_header,
-    )
-    draw.rectangle((x0, y0 + header_h // 2, x1, y0 + header_h), fill=theme.terminal_header)
+    draw.rounded_rectangle((win_x0, win_y0, win_x1, win_y0 + header_h), radius=radius, fill=theme.terminal_header)
+    draw.rectangle((win_x0, win_y0 + header_h // 2, win_x1, win_y0 + header_h), fill=theme.terminal_header)
+    draw.line((win_x0, win_y0 + header_h, win_x1, win_y0 + header_h), fill=theme.card_border, width=1)
 
-    # Traffic lights
-    dot_r = max(4, header_h // 6)
-    dot_y = y0 + header_h // 2
-    for idx, color in enumerate(((255, 95, 86), (255, 189, 46), (39, 201, 63))):
-        dot_x = x0 + header_h // 2 + idx * (dot_r * 3)
-        draw.ellipse((dot_x - dot_r, dot_y - dot_r, dot_x + dot_r, dot_y + dot_r), fill=color)
+    # Quiet neutral window controls
+    dot_r = max(3, header_h // 7)
+    dot_y = win_y0 + header_h // 2
+    dot_c = (74, 80, 92)
+    for idx in range(3):
+        dot_x = win_x0 + header_h // 2 + idx * (dot_r * 3)
+        draw.ellipse((dot_x - dot_r, dot_y - dot_r, dot_x + dot_r, dot_y + dot_r), fill=dot_c)
 
-    win_title = f"bash — {script.repo_name}"
-    wt_w = draw.textlength(win_title, font=fonts.badge)
-    wt_bbox = draw.textbbox((0, 0), win_title, font=fonts.badge)
+    win_title = f"{script.repo_name} — zsh"
+    wt_w = draw.textlength(win_title, font=fonts.mono_small)
+    wt_bbox = draw.textbbox((0, 0), win_title, font=fonts.mono_small)
     draw.text(
         (w / 2 - wt_w / 2, dot_y - (wt_bbox[3] - wt_bbox[1]) / 2 - 1),
         win_title,
-        font=fonts.badge,
+        font=fonts.mono_small,
         fill=theme.text_muted,
     )
 
-    # Typing animation phases
-    pad_x = max(18, int(win_w * 0.045))
-    cursor_y = y0 + header_h + max(20, int(win_h * 0.08))
+    pad_x = max(16, int(win_w * 0.045))
+    cursor_y = win_y0 + header_h + max(18, int(win_h * 0.07))
     lh = _line_height(draw, fonts.mono)
     max_term_w = win_w - pad_x * 2
+    blink_on = int(scene_t * 9.0) % 2 == 0
 
     cmd1 = script.install_cmd
     cmd2 = script.run_cmd
-    t1 = max(0.0, min(1.0, (scene_t - 0.10) / 0.25))
-    t2 = max(0.0, min(1.0, (scene_t - 0.38) / 0.22))
+    t1 = max(0.0, min(1.0, (scene_t - 0.06) / 0.22))
+    prog_t = max(0.0, min(1.0, (scene_t - 0.30) / 0.16))
+    t2 = max(0.0, min(1.0, (scene_t - 0.50) / 0.18))
 
-    # Command 1
     typed1 = cmd1[: int(len(cmd1) * t1)]
-    _draw_terminal_cmd_line(draw, x0 + pad_x, cursor_y, typed1, theme, fonts, max_term_w, show_cursor=t1 < 1.0)
-    cursor_y += int(lh * 1.45)
+    _draw_terminal_cmd_line(
+        draw,
+        win_x0 + pad_x,
+        cursor_y,
+        typed1,
+        theme,
+        fonts,
+        max_term_w,
+        show_cursor=(t1 < 1.0 or (0.28 <= scene_t < 0.30 and blink_on)),
+    )
+    cursor_y += int(lh * 1.4)
 
-    # Command 2
-    if scene_t >= 0.36:
+    # Inline progress bar during install
+    if scene_t >= 0.28 and cursor_y + lh < win_y1 - 16:
+        pct = int(round(ease_out_cubic(prog_t) * 100))
+        bar_w = min(int(max_term_w * 0.42), 260)
+        bar_h = max(6, lh // 3)
+        bar_y = cursor_y + max(4, (lh - bar_h) // 2)
+        draw.rounded_rectangle(
+            (win_x0 + pad_x, bar_y, win_x0 + pad_x + bar_w, bar_y + bar_h),
+            radius=bar_h // 2,
+            fill=theme.card_border,
+        )
+        fill_bar_w = int(bar_w * ease_out_cubic(prog_t))
+        if fill_bar_w > 0:
+            draw.rounded_rectangle(
+                (win_x0 + pad_x, bar_y, win_x0 + pad_x + fill_bar_w, bar_y + bar_h),
+                radius=bar_h // 2,
+                fill=theme.terminal_green if pct == 100 else theme.accent_primary,
+            )
+        pct_text = f"{pct:3d}%  ready" if pct == 100 else f"{pct:3d}%  installing"
+        draw.text(
+            (win_x0 + pad_x + bar_w + 14, cursor_y),
+            pct_text,
+            font=fonts.mono_small,
+            fill=theme.terminal_green if pct == 100 else theme.text_muted,
+        )
+        cursor_y += int(lh * 1.45)
+
+    # Second command + blinking cursor
+    if scene_t >= 0.48 and cursor_y + lh < win_y1 - 16:
         typed2 = cmd2[: int(len(cmd2) * t2)]
         _draw_terminal_cmd_line(
-            draw, x0 + pad_x, cursor_y, typed2, theme, fonts, max_term_w, show_cursor=t2 < 1.0
+            draw,
+            win_x0 + pad_x,
+            cursor_y,
+            typed2,
+            theme,
+            fonts,
+            max_term_w,
+            show_cursor=(t2 < 1.0 or (scene_t >= 0.88 and blink_on)),
         )
-        cursor_y += int(lh * 1.6)
+        cursor_y += int(lh * 1.5)
 
     # Output lines
     for idx, raw_line in enumerate(script.terminal_output[:3]):
-        appear_at = 0.64 + idx * 0.09
-        if scene_t < appear_at:
+        appear_at = 0.70 + idx * 0.07
+        if scene_t < appear_at or cursor_y + lh > win_y1 - 12:
             continue
         clean = raw_line.lstrip("✓ ").strip()
-        icon_size = max(10, int(lh * 0.55))
-        _draw_check_icon(draw, x0 + pad_x, cursor_y + lh * 0.18, icon_size, theme.terminal_green)
+        icon_size = max(9, int(lh * 0.50))
+        _draw_check_icon(draw, win_x0 + pad_x, cursor_y + lh * 0.20, icon_size, theme.terminal_green)
         wrapped = wrap_text(draw, clean, fonts.mono, max_term_w - icon_size - 16, max_lines=1)
         if wrapped:
             draw.text(
-                (x0 + pad_x + icon_size + 12, cursor_y),
+                (win_x0 + pad_x + icon_size + 12, cursor_y),
                 wrapped[0],
                 font=fonts.mono,
                 fill=theme.terminal_text,
             )
-        cursor_y += int(lh * 1.35)
+        cursor_y += int(lh * 1.32)
 
 
 def _draw_terminal_cmd_line(
@@ -641,18 +689,22 @@ def _draw_terminal_cmd_line(
     fonts: _FontSet,
     max_width: int,
     show_cursor: bool,
+    fade: float = 1.0,
 ) -> None:
     prompt = "$ "
     prompt_w = draw.textlength(prompt, font=fonts.mono_bold)
-    draw.text((x, y), prompt, font=fonts.mono_bold, fill=theme.accent_secondary)
+    prompt_fg = lerp_color(theme.terminal_bg, theme.accent_primary, fade)
+    text_fg = lerp_color(theme.terminal_bg, theme.terminal_text, fade)
+
+    draw.text((x, y), prompt, font=fonts.mono_bold, fill=prompt_fg)
     lines = wrap_text(draw, cmd_text, fonts.mono, max_width - int(prompt_w) - 16, max_lines=1)
     shown = lines[0] if lines else ""
-    draw.text((x + prompt_w, y), shown, font=fonts.mono, fill=theme.terminal_text)
+    draw.text((x + prompt_w, y), shown, font=fonts.mono, fill=text_fg)
     if show_cursor:
-        cx = x + prompt_w + draw.textlength(shown, font=fonts.mono) + 4
+        cx = x + prompt_w + draw.textlength(shown, font=fonts.mono) + 3
         bbox = draw.textbbox((0, 0), "A", font=fonts.mono)
-        ch = max(12, bbox[3] - bbox[1])
-        draw.rectangle((cx, y + 2, cx + max(6, ch // 2), y + ch + 2), fill=theme.accent_primary)
+        ch = max(10, bbox[3] - bbox[1])
+        draw.rectangle((cx, y + 2, cx + max(5, ch // 2), y + ch + 2), fill=theme.accent_primary)
 
 
 def _render_outro_scene(
@@ -664,41 +716,76 @@ def _render_outro_scene(
 ) -> None:
     draw = ImageDraw.Draw(img)
     w, h = img.size
-    ease = ease_out_cubic(min(1.0, scene_t / 0.35))
-    slide_y = int((1.0 - ease) * (h * 0.04))
+    ease = ease_out_quart(min(1.0, scene_t / 0.30))
+    rise = max(6, int(h * 0.018))
+    slide_y = int((1.0 - ease) * rise)
 
-    title_font = _fit_title_font(draw, script.repo_name, int(w * 0.80), int(min(w, h) * 0.08))
+    title_font = _fit_title_font(draw, script.repo_name, int(w * 0.78), int(min(w, h) * 0.082))
     tw = draw.textlength(script.repo_name, font=title_font)
+    title_y = int(h * 0.32) + slide_y
     draw.text(
-        (w / 2 - tw / 2, h * 0.30 + slide_y),
+        (w / 2 - tw / 2, title_y),
         script.repo_name,
         font=title_font,
         fill=lerp_color(theme.bg_top, theme.text_primary, ease),
     )
 
-    url_lines = wrap_text(draw, script.repo_url, fonts.subtitle, int(w * 0.84), max_lines=1)
+    url_lines = wrap_text(draw, script.repo_url, fonts.mono, int(w * 0.84), max_lines=1)
     if url_lines:
-        uw = draw.textlength(url_lines[0], font=fonts.subtitle)
+        uw = draw.textlength(url_lines[0], font=fonts.mono)
         draw.text(
-            (w / 2 - uw / 2, h * 0.44 + slide_y),
+            (w / 2 - uw / 2, int(h * 0.46) + slide_y),
             url_lines[0],
-            font=fonts.subtitle,
-            fill=lerp_color(theme.bg_top, theme.accent_primary, ease),
+            font=fonts.mono,
+            fill=lerp_color(theme.bg_top, theme.text_secondary, ease),
         )
 
+    btn_e = ease_out_quart(max(0.0, min(1.0, (scene_t - 0.10) / 0.30)))
+    if btn_e <= 0.05:
+        return
+
     cta_clean = script.cta_text.replace("★", "").strip() or "Star on GitHub"
-    _draw_pill(
-        draw,
-        w / 2,
-        h * 0.63 + slide_y,
-        cta_clean,
-        fonts.card_title,
-        bg=theme.accent_primary,
-        fg=(255, 255, 255) if theme.name != "dracula" else (20, 21, 33),
-        pad_x=max(20, w // 42),
-        pad_y=max(10, h // 54),
-        with_star=True,
+    text_w = draw.textlength(cta_clean, font=fonts.button)
+    bbox = draw.textbbox((0, 0), "Ag", font=fonts.button)
+    text_h = bbox[3] - bbox[1]
+    pad_x = max(18, w // 52)
+    pad_y = max(10, h // 64)
+    icon_w = int(text_h * 1.2)
+    btn_w = text_w + icon_w + pad_x * 2
+    btn_h = text_h + pad_y * 2
+    bx0 = w / 2 - btn_w / 2
+    by0 = h * 0.62 - btn_h / 2 + int((1.0 - btn_e) * (rise * 0.7))
+
+    draw.rounded_rectangle(
+        (bx0, by0, bx0 + btn_w, by0 + btn_h),
+        radius=max(6, min(10, int(btn_h * 0.22))),
+        fill=lerp_color(theme.bg_top, theme.cta_bg, btn_e),
     )
+    fg = lerp_color(theme.bg_top, theme.cta_text, btn_e)
+    _draw_star_icon(draw, bx0 + pad_x + icon_w * 0.35, by0 + btn_h / 2, text_h * 0.42, fg)
+    draw.text((bx0 + pad_x + icon_w, by0 + pad_y - bbox[1] * 0.15), cta_clean, font=fonts.button, fill=fg)
+
+
+def _render_scene_frame(
+    bg_base: Image.Image,
+    scene_name: str,
+    script: PromoScript,
+    theme: ThemePalette,
+    fonts: _FontSet,
+    scene_t: float,
+) -> Image.Image:
+    frame = bg_base.copy()
+    if scene_name == "hero":
+        _render_hero_scene(frame, script, theme, fonts, scene_t)
+    elif scene_name == "hook":
+        _render_hook_scene(frame, script, theme, fonts, scene_t)
+    elif scene_name == "features":
+        _render_features_scene(frame, script, theme, fonts, scene_t)
+    elif scene_name == "terminal":
+        _render_terminal_scene(frame, script, theme, fonts, scene_t)
+    else:
+        _render_outro_scene(frame, script, theme, fonts, scene_t)
+    return frame
 
 
 def _sanitize_stem(raw: str) -> str:
@@ -728,6 +815,7 @@ def render_promo(
         count = max(1, int(round(sec * config.fps)))
         scene_frames.append((name, count))
     total_frames = sum(count for _, count in scene_frames)
+    total_scenes = len(scene_frames)
 
     mp4_writer = None
     if mp4_path is not None:
@@ -743,40 +831,53 @@ def render_promo(
     gif_frames: list[Image.Image] = []
     gif_step = max(1, config.fps // 12)
     gif_height = max(2, int(round(config.height * (config.gif_width / config.width))))
+    trans_frames = max(1, int(round(0.35 * config.fps)))
 
     frame_idx = 0
+    prev_end_frame: Image.Image | None = None
     try:
-        for scene_name, count in scene_frames:
+        for scene_idx, (scene_name, count) in enumerate(scene_frames):
+            fade_len = min(trans_frames, max(1, count // 3)) if scene_idx > 0 else 0
+            last_scene_frame: Image.Image | None = None
+
             for local_idx in range(count):
                 scene_t = local_idx / max(1, count - 1) if count > 1 else 1.0
                 global_t = frame_idx / max(1, total_frames - 1)
 
-                frame = bg_base.copy()
-                if scene_name == "hero":
-                    _render_hero_scene(frame, script, theme, fonts, scene_t)
-                elif scene_name == "hook":
-                    _render_hook_scene(frame, script, theme, fonts, scene_t)
-                elif scene_name == "features":
-                    _render_features_scene(frame, script, theme, fonts, scene_t)
-                elif scene_name == "terminal":
-                    _render_terminal_scene(frame, script, theme, fonts, scene_t)
-                else:
-                    _render_outro_scene(frame, script, theme, fonts, scene_t)
+                curr_frame = _render_scene_frame(bg_base, scene_name, script, theme, fonts, scene_t)
+                last_scene_frame = curr_frame
 
-                draw = ImageDraw.Draw(frame)
-                _draw_progress_bar(draw, config.width, config.height, global_t, theme)
+                if prev_end_frame is not None and local_idx < fade_len:
+                    blend_alpha = ease_in_out_cubic((local_idx + 1) / (fade_len + 1))
+                    composed = Image.blend(prev_end_frame, curr_frame, blend_alpha)
+                else:
+                    composed = curr_frame
+
+                draw = ImageDraw.Draw(composed)
+                _draw_chrome_hud(
+                    draw,
+                    config.width,
+                    config.height,
+                    scene_idx + 1,
+                    total_scenes,
+                    global_t,
+                    theme,
+                    fonts,
+                )
 
                 if mp4_writer is not None:
-                    mp4_writer.append_data(np.asarray(frame))
+                    mp4_writer.append_data(np.asarray(composed))
 
                 if gif_path is not None and (frame_idx % gif_step == 0 or frame_idx == total_frames - 1):
-                    small = frame.resize((config.gif_width, gif_height), Image.Resampling.LANCZOS)
+                    small = composed.resize((config.gif_width, gif_height), Image.Resampling.LANCZOS)
                     quantized = small.quantize(colors=128, method=Image.Quantize.FASTOCTREE)
                     gif_frames.append(quantized)
 
                 frame_idx += 1
                 if progress_cb is not None:
                     progress_cb(frame_idx, total_frames)
+
+            prev_end_frame = last_scene_frame
     finally:
         if mp4_writer is not None:
             mp4_writer.close()
