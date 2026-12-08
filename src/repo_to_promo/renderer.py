@@ -862,6 +862,33 @@ def _render_terminal_scene(
         cursor_y += int(lh * 1.32)
 
 
+def _fit_chars(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    max_width: int,
+) -> str:
+    """Truncate text character-by-character with ellipsis to fit max_width."""
+    if not text or max_width <= 8:
+        return ""
+    if draw.textlength(text, font=font) <= max_width:
+        return text
+    ellipsis = "..."
+    if draw.textlength(ellipsis, font=font) > max_width:
+        return ""
+    lo, hi = 0, len(text)
+    best = ""
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        candidate = text[:mid].rstrip() + ellipsis
+        if draw.textlength(candidate, font=font) <= max_width:
+            best = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best or ellipsis
+
+
 def _draw_terminal_cmd_line(
     draw: ImageDraw.ImageDraw,
     x: int,
@@ -882,8 +909,7 @@ def _draw_terminal_cmd_line(
     text_fg = lerp_color(theme.terminal_bg, theme.terminal_text, fade)
 
     draw.text((x, y), prompt, font=font_prompt, fill=prompt_fg)
-    lines = wrap_text(draw, cmd_text, font_main, max_width - int(prompt_w) - 12, max_lines=1)
-    shown = lines[0] if lines else ""
+    shown = _fit_chars(draw, cmd_text, font_main, max_width - int(prompt_w) - 12)
     draw.text((x + prompt_w, y), shown, font=font_main, fill=text_fg)
     if show_cursor:
         cx = x + prompt_w + draw.textlength(shown, font=font_main) + 3

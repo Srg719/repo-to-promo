@@ -15,7 +15,7 @@
 
 Every developer wants a clean launch video or animated demo at the top of their `README.md`—and nobody wants to spend 2 hours screen-recording and editing timelines.
 
-`repo-to-promo` reads your repository metadata and `README.md`, extracts the hook, top 3 features, and quickstart commands, and renders a crisp 5-scene motion video automatically—**100% locally with zero API keys required** (or optionally enhanced with Gemini AI).
+`repo-to-promo` reads your repository metadata and `README.md`, extracts the hook, top 3 features, and quickstart commands, and renders a crisp 5-scene motion video automatically—**rendered locally with no API keys required** (GitHub URL mode needs an internet connection; optionally enhanced with Gemini AI).
 
 ## Features
 
@@ -51,6 +51,8 @@ Or run directly on your current local project:
 ```bash
 repo-to-promo . --theme dracula --aspect 16:9
 ```
+
+> **Note:** If the GitHub API rate limit is hit, `repo-to-promo` falls back to the public repo page automatically; set `GITHUB_TOKEN` for full metadata.
 
 ---
 

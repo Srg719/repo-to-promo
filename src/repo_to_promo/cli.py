@@ -156,7 +156,10 @@ def main(argv: list[str] | None = None) -> int:
     console.print(Panel("\n".join(lines), title="repo-to-promo", border_style="green"))
 
     if result.gif_path:
-        rel_gif = result.gif_path.as_posix()
+        try:
+            rel_gif = Path(os.path.relpath(result.gif_path, Path.cwd())).as_posix()
+        except ValueError:
+            rel_gif = result.gif_path.name
         console.print("[bold]Paste this at the top of your README.md:[/bold]")
         console.print(f"![{script.repo_name} demo]({rel_gif})", markup=False)
 

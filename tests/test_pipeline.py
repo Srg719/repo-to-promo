@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import sys
+import types
 from pathlib import Path
 
 from repo_to_promo.models import RenderConfig, RepoInfo
 from repo_to_promo.renderer import render_promo
-from repo_to_promo.scraper import _parse_github_html_meta, load_local_repo, parse_github_url
-from repo_to_promo.scriptgen import build_heuristic_script
+from repo_to_promo.scraper import (
+    _infer_language_from_readme,
+    _parse_github_html_meta,
+    _parse_github_page_stats,
+    load_local_repo,
+    parse_github_url,
+)
+from repo_to_promo.scriptgen import build_heuristic_script, enhance_with_gemini, strip_markdown
 
 
 def test_parse_github_url_variants() -> None:
@@ -157,3 +165,136 @@ def test_parse_github_html_meta_extracts_description() -> None:
     desc, lang = _parse_github_html_meta(sample_html, "fastapi", "fastapi")
     assert desc == "FastAPI framework, high performance, easy to learn"
     assert lang == "Python"
+
+
+def test_hook_skips_label_and_colon_paragraphs() -> None:
+    readme = """
+# acme
+
+Documentation: https://x.dev
+
+The key features are:
+
+Acme is a modern toolkit for building fast reliable command line apps in Python.
+"""
+    info = RepoInfo(
+        owner="srg",
+        name="acme",
+        full_name="srg/acme",
+        description="CLI toolkit.",
+        language="Python",
+        html_url="https://github.com/srg/acme",
+        readme_text=readme,
+    )
+    script = build_heuristic_script(info)
+    assert script.hook.startswith("Acme is a modern")
+
+
+def test_console_block_ignores_output_lines() -> None:
+    readme = """
+```console
+$ pip install "acme[all]"
+---> 100%
+$ acme dev main.py
+INFO: started
+```
+"""
+    info = RepoInfo(
+        owner="srg",
+        name="acme",
+        full_name="srg/acme",
+        language="Python",
+        html_url="https://github.com/srg/acme",
+        readme_text=readme,
+    )
+    script = build_heuristic_script(info)
+    assert script.install_cmd == 'pip install "acme[all]"'
+    assert script.run_cmd == "acme dev main.py"
+
+
+def test_strip_markdown_removes_footnote_asterisks() -> None:
+    assert strip_markdown("Increase speed by 200%. *") == "Increase speed by 200%."
+    assert strip_markdown("Works with *fast* parsing **always** **") == "Works with fast parsing always"
+
+
+def test_parse_github_page_stats() -> None:
+    html_snippet = (
+        '"website":"https://fastapi.tiangolo.com/",'
+        '"topics":[{"name":"api"},{"name":"python"}],'
+        '"stargazerCount":105370,"forksCount":10387,'
+        '"license":{"spdxId":"MIT","name":"MIT License"}'
+    )
+    stats = _parse_github_page_stats(html_snippet)
+    assert stats["stars"] == 105370
+    assert stats["forks"] == 10387
+    assert stats["license"] == "MIT"
+    assert stats["topics"] == ["api", "python"]
+    assert stats["homepage"] == "https://fastapi.tiangolo.com/"
+
+
+def test_infer_language_from_readme() -> None:
+    py_readme = "```bash\npip install mytool\n```"
+    js_readme = "```bash\nnpm install mytool\n```"
+    assert _infer_language_from_readme(py_readme) == "Python"
+    assert _infer_language_from_readme(js_readme) == "JavaScript"
+
+
+def test_enhance_with_gemini_parses_mocked_response(monkeypatch) -> None:
+    info = RepoInfo(
+        owner="srg",
+        name="acme",
+        full_name="srg/acme",
+        description="CLI toolkit.",
+        language="Python",
+        html_url="https://github.com/srg/acme",
+        readme_text="# acme\n\nFast toolkit.",
+    )
+    base = build_heuristic_script(info)
+
+    payload = """```json
+{
+  "tagline": "Zero-noise CLI builder for Python",
+  "hook": "Build production terminal workflows in minutes without boilerplate.",
+  "features": [
+    {"title": "Typed Commands", "detail": "Generate flags directly from Python type hints."},
+    {"title": "Rich Output", "detail": "Built-in progress bars and crisp tables."},
+    {"title": "Fast Startup", "detail": "Sub-50ms import time on cold runs."}
+  ],
+  "install_cmd": "pip install acme",
+  "run_cmd": "acme run",
+  "terminal_output": ["✓ Installed acme", "✓ acme started", "✓ Ready"]
+}
+```"""
+
+    def make_fake_google(response_text: str):
+        class FakeInteractions:
+            def create(self, **kwargs):
+                return types.SimpleNamespace(output_text=response_text)
+
+        class FakeClient:
+            def __init__(self, api_key: str):
+                self.api_key = api_key
+                self.interactions = FakeInteractions()
+
+        fake_genai = types.ModuleType("google.genai")
+        fake_genai.Client = FakeClient  # type: ignore[attr-defined]
+        fake_google = types.ModuleType("google")
+        fake_google.genai = fake_genai  # type: ignore[attr-defined]
+        return fake_google, fake_genai
+
+    fake_google, fake_genai = make_fake_google(payload)
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.genai", fake_genai)
+
+    enhanced = enhance_with_gemini(info, base, api_key="dummy-test-key")
+    assert enhanced.tagline == "Zero-noise CLI builder for Python"
+    assert enhanced.features[0][0] == "Typed Commands"
+    assert enhanced.run_cmd == "acme run"
+
+    fake_google_bad, fake_genai_bad = make_fake_google("not valid json {{{")
+    monkeypatch.setitem(sys.modules, "google", fake_google_bad)
+    monkeypatch.setitem(sys.modules, "google.genai", fake_genai_bad)
+
+    fallback = enhance_with_gemini(info, base, api_key="dummy-test-key")
+    assert fallback.tagline == base.tagline
+    assert fallback.features == base.features

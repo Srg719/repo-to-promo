@@ -58,6 +58,8 @@ def strip_markdown(text: str) -> str:
     cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
     cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", cleaned)
     cleaned = re.sub(r"__([^_]+)__", r"\1", cleaned)
+    cleaned = re.sub(r"\*([^*\s][^*]*?)\*", r"\1", cleaned)
+    cleaned = re.sub(r"\s\*+(?=\s|$)", "", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned)
     return cleaned.strip()
 
@@ -162,15 +164,75 @@ def _split_feature_line(body: str) -> tuple[str, str]:
     return title, body
 
 
+_SHELL_LANGS = {
+    "",
+    "bash",
+    "sh",
+    "shell",
+    "console",
+    "zsh",
+    "shell-session",
+    "powershell",
+    "ps1",
+    "pwsh",
+    "cmd",
+    "bat",
+    "text",
+}
+
+_OUTPUT_FIRST_TOKENS = {
+    "INFO",
+    "WARNING",
+    "ERROR",
+    "Successfully",
+    "Collecting",
+    "Requirement",
+    "Downloading",
+    "Installing",
+}
+
+
+def _is_good_sentence(paragraph: str) -> bool:
+    stripped = paragraph.strip()
+    if len(stripped) < 40 or len(stripped.split()) < 6:
+        return False
+    if stripped.endswith(":"):
+        return False
+    if "http" in stripped.lower():
+        return False
+    if re.match(r"^[A-Z][\w ]{0,24}:\s", stripped):
+        return False
+    return True
+
+
+def _looks_like_command(line: str) -> bool:
+    if not re.match(r"^[A-Za-z.][\w.+\-/]*(\s|$)", line):
+        return False
+    if line.endswith((":", "\\")):
+        return False
+    first_token = line.split()[0]
+    if first_token in _OUTPUT_FIRST_TOKENS:
+        return False
+    return True
+
+
 def _extract_commands(readme: str, info: RepoInfo) -> tuple[str, str]:
-    code_blocks = re.findall(r"```(?:[a-zA-Z0-9_-]*)\n([\s\S]*?)```", readme)
+    code_blocks = re.findall(r"```([A-Za-z0-9_+-]*)[^\n]*\n([\s\S]*?)```", readme)
     install_cmd = ""
     git_clone_cmd = ""
     run_cmd = ""
 
-    for block in code_blocks:
-        for raw_line in block.splitlines():
-            line = raw_line.strip().lstrip("$ ").strip()
+    for lang, block in code_blocks:
+        if lang.lower() not in _SHELL_LANGS:
+            continue
+        raw_lines = [raw_line.strip() for raw_line in block.splitlines()]
+        has_prompt = any(ln.startswith("$ ") for ln in raw_lines)
+        if has_prompt:
+            candidates = [ln[2:].strip() for ln in raw_lines if ln.startswith("$ ")]
+        else:
+            candidates = [ln for ln in raw_lines if ln and not ln.startswith("#")]
+
+        for line in candidates:
             if not line or line.startswith("#"):
                 continue
             lower = line.lower()
@@ -184,7 +246,7 @@ def _extract_commands(readme: str, info: RepoInfo) -> tuple[str, str]:
                 continue
             if lower.startswith(("cd ", "export ", "set ", "$env:", "source ", "python -m venv")):
                 continue
-            if not run_cmd and len(line) <= 64:
+            if not run_cmd and len(line) <= 64 and _looks_like_command(line):
                 run_cmd = line
         if install_cmd and run_cmd:
             break
@@ -208,25 +270,42 @@ def _extract_commands(readme: str, info: RepoInfo) -> tuple[str, str]:
 def build_heuristic_script(info: RepoInfo) -> PromoScript:
     """Create a structured PromoScript purely from repo metadata and README."""
     paragraphs = _extract_paragraphs(info.readme_text)
-    raw_tagline = info.description or (paragraphs[0] if paragraphs else f"Open-source {info.language} project by {info.owner}.")
-    tagline = _truncate(strip_markdown(raw_tagline), 92)
+    good_paragraphs = [p for p in paragraphs if _is_good_sentence(p)]
+    raw_tagline = info.description or (
+        good_paragraphs[0]
+        if good_paragraphs
+        else (paragraphs[0] if paragraphs else f"Open-source {info.language} project by {info.owner}.")
+    )
+    tagline_clean = strip_markdown(raw_tagline)
+    tagline = _truncate(tagline_clean, 92)
 
-    if len(paragraphs) > 1 and paragraphs[1] != raw_tagline:
-        hook_source = paragraphs[1]
-    elif info.topics:
-        top_topics = ", ".join(info.topics[:3])
-        hook_source = f"Built for {top_topics} — ship faster without boilerplate."
-    else:
-        hook_source = f"Turn {info.name} into your fastest {info.language} workflow in seconds."
+    tagline_lower = tagline_clean.lower()
+    hook_source = ""
+    for candidate in good_paragraphs:
+        cand_lower = candidate.strip().lower()
+        if cand_lower == tagline_lower:
+            continue
+        if cand_lower.startswith(tagline_lower) or tagline_lower.startswith(cand_lower):
+            continue
+        hook_source = candidate
+        break
+
+    if not hook_source:
+        if info.topics:
+            top_topics = ", ".join(info.topics[:3])
+            hook_source = f"Built for {top_topics} — ship faster without boilerplate."
+        else:
+            hook_source = f"Turn {info.name} into your fastest {info.language} workflow in seconds."
     hook = _truncate(hook_source, 96)
 
     features = _extract_features(info.readme_text, info)
     install_cmd, run_cmd = _extract_commands(info.readme_text, info)
 
+    first = run_cmd.split()[0] if run_cmd else info.name
     terminal_output = [
-        f"✓ Installed {info.name} cleanly",
-        f"✓ {features[0][0]} active",
-        "✓ Ready to ship in seconds",
+        f"✓ Installed {info.name}",
+        f"✓ {first} started",
+        "✓ Ready",
     ]
 
     stats: dict[str, str] = {}

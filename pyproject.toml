@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "repo-to-promo"
-version = "0.1.0"
-description = "Turn any GitHub repo URL or local project into a 20s launch promo MP4 and README-ready GIF."
+version = "0.1.1"
+description = "Turn any GitHub repo URL or local project into a 19s launch promo MP4 and README-ready GIF."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
