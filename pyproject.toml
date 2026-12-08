@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "repo-to-promo"
+version = "0.1.0"
+description = "Turn any GitHub repo URL or local project into a 20s launch promo MP4 and README-ready GIF."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+authors = [
+    { name = "SRG" },
+]
+keywords = ["github", "readme", "gif", "promo-video", "cli", "developer-tools", "gemini"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Software Development :: Documentation",
+]
+
+[project.urls]
+Homepage = "https://github.com/Srg719/repo-to-promo"
+Repository = "https://github.com/Srg719/repo-to-promo"
+Issues = "https://github.com/Srg719/repo-to-promo/issues"
+dependencies = [
+    "Pillow>=10.2.0",
+    "imageio>=2.34.0",
+    "imageio-ffmpeg>=0.5.1",
+    "numpy>=1.26.0",
+    "httpx>=0.27.0",
+    "rich>=13.7.0",
+]
+
+[project.optional-dependencies]
+ai = ["google-genai>=3.5.0"]
+dev = ["pytest>=8.0.0"]
+
+[project.scripts]
+repo-to-promo = "repo_to_promo.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
