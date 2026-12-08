@@ -1,6 +1,6 @@
 # repo-to-promo
 
-[![CI](https://github.com/Srg719/repo-to-promo/actions/workflows/ci.yml/badge.svg)](https://github.com/Srg719/repo-to-promo/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/Srg719/repo-to-promo/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/Srg719/repo-to-promo/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-3FB950?style=flat-square)](LICENSE)
 [![Zero Config](https://img.shields.io/badge/setup-zero--config-58A6FF?style=flat-square)](#quickstart)
@@ -29,6 +29,15 @@ Every developer wants a clean launch video or animated demo at the top of their 
 ---
 
 ## Quickstart
+
+Install directly in one command:
+
+```bash
+pip install git+https://github.com/Srg719/repo-to-promo.git
+repo-to-promo https://github.com/fastapi/fastapi -o ./promo_out
+```
+
+Or clone locally for development:
 
 ```bash
 git clone https://github.com/Srg719/repo-to-promo.git

@@ -25,11 +25,6 @@ classifiers = [
     "Topic :: Multimedia :: Video",
     "Topic :: Software Development :: Documentation",
 ]
-
-[project.urls]
-Homepage = "https://github.com/Srg719/repo-to-promo"
-Repository = "https://github.com/Srg719/repo-to-promo"
-Issues = "https://github.com/Srg719/repo-to-promo/issues"
 dependencies = [
     "Pillow>=10.2.0",
     "imageio>=2.34.0",
@@ -38,6 +33,11 @@ dependencies = [
     "httpx>=0.27.0",
     "rich>=13.7.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Srg719/repo-to-promo"
+Repository = "https://github.com/Srg719/repo-to-promo"
+Issues = "https://github.com/Srg719/repo-to-promo/issues"
 
 [project.optional-dependencies]
 ai = ["google-genai>=3.5.0"]
