@@ -1,21 +1,39 @@
-"""Tests for repo-to-promo scraping, script extraction, and rendering."""
+"""Tests for repo-to-promo v0.2.0 scraping, script/narration, design tokens, audio, and rendering."""
 
 from __future__ import annotations
 
+import subprocess
 import sys
 import types
 from pathlib import Path
 
-from repo_to_promo.models import RenderConfig, RepoInfo
-from repo_to_promo.renderer import render_promo
+import imageio_ffmpeg
+import numpy as np
+
+from repo_to_promo.audio import (
+    SAMPLE_RATE,
+    compute_scene_durations,
+    mix_studio_audio,
+    mux_audio_into_mp4,
+    resolve_voice,
+)
+from repo_to_promo.models import ASPECT_DIMENSIONS, RenderConfig, RepoInfo
+from repo_to_promo.renderer import SCENE_DURATIONS, render_promo
 from repo_to_promo.scraper import (
+    _extract_code_snippet,
     _infer_language_from_readme,
     _parse_github_html_meta,
     _parse_github_page_stats,
     load_local_repo,
     parse_github_url,
 )
-from repo_to_promo.scriptgen import build_heuristic_script, enhance_with_gemini, strip_markdown
+from repo_to_promo.scriptgen import (
+    build_heuristic_script,
+    enhance_with_gemini,
+    sanitize_copy,
+    strip_markdown,
+)
+from repo_to_promo.themes import THEMES, contrast_ratio, load_font
 
 
 def test_parse_github_url_variants() -> None:
@@ -33,23 +51,44 @@ def test_parse_github_url_variants() -> None:
     assert parse_github_url("not-a-repo") is None
 
 
-def test_load_local_repo_reads_project_metadata(tmp_path: Path) -> None:
+def test_load_local_repo_reads_rich_metadata(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text(
-        '[project]\nname = "demo-tool"\ndescription = "Fast demo builder."\n',
+        '[project]\nname = "demo-tool"\nversion = "1.2.3"\n'
+        'requires-python = ">=3.11"\ndescription = "Fast demo builder."\n',
         encoding="utf-8",
     )
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "icon.png").write_bytes(b"\x89PNG\r\n\x1a\n")
     (tmp_path / "README.md").write_text(
-        "# demo-tool\n\n- Zero Config: Works out of the box.\n\n```bash\npip install demo-tool\ndemo-tool run\n```\n",
+        "# demo-tool\n\n"
+        "- Zero Config: Works out of the box.\n\n"
+        "```python\nfrom demo_tool import run\nprint(run())\n```\n\n"
+        "```bash\npip install demo-tool\ndemo-tool run\n```\n",
         encoding="utf-8",
     )
     (tmp_path / "LICENSE").write_text("MIT", encoding="utf-8")
 
     info = load_local_repo(tmp_path)
     assert info.name == "demo-tool"
+    assert info.version == "v1.2.3"
+    assert info.runtime_hint == "Python 3.11+"
     assert info.description == "Fast demo builder."
     assert info.language == "Python"
     assert info.license_name == "MIT"
-    assert "Zero Config" in info.readme_text
+    assert info.icon_path is not None and info.icon_path.name == "icon.png"
+    assert "src/" in info.repo_files
+    assert "Python" in info.languages
+    assert info.code_lang == "Python"
+    assert "from demo_tool import run" in info.code_snippet
+
+
+def test_extract_code_snippet_skips_shell_blocks() -> None:
+    readme = "```bash\npip install x\n```\n```typescript\nexport function hi() {\n  return 1;\n}\n```\n"
+    snippet, lang = _extract_code_snippet(readme)
+    assert lang == "TypeScript"
+    assert "export function hi" in snippet
 
 
 def test_build_heuristic_script_extracts_features_and_commands() -> None:
@@ -79,6 +118,7 @@ awesome-cli https://github.com/owner/repo
         stars=1420,
         forks=89,
         language="Python",
+        runtime_hint="Python 3.10+",
         license_name="MIT",
         html_url="https://github.com/srg/awesome-cli",
         readme_text=readme,
@@ -92,9 +132,59 @@ awesome-cli https://github.com/owner/repo
     assert script.install_cmd == "pip install awesome-cli"
     assert script.run_cmd == "awesome-cli https://github.com/owner/repo"
     assert script.stats["stars"] == "★ 1.4k"
+    assert len(script.pipeline_steps) == 4
+    assert len(script.storyboard_items) == 4
+    assert len(script.showcase_tabs) == 3
+    assert len(script.spec_cards) == 3
+    assert len(script.narration) == 6
+    assert len(script.meta_chips) == 3
 
 
-def test_end_to_end_fast_render_creates_mp4_and_gif(tmp_path: Path) -> None:
+def test_sanitize_copy_removes_emojis_bangs_and_hype() -> None:
+    cleaned = sanitize_copy("🚀 Supercharge your seamless workflow!!", strip_trailing_period=True)
+    assert "🚀" not in cleaned
+    assert "!" not in cleaned
+    assert "supercharge" not in cleaned.lower()
+    assert "seamless" not in cleaned.lower()
+
+
+def test_all_themes_pass_wcag_aa_contrast() -> None:
+    for name, theme in THEMES.items():
+        for fg_role in ("text_primary", "text_secondary", "text_muted"):
+            fg = getattr(theme, fg_role)
+            for bg_role in ("bg_top", "card_bg"):
+                bg = getattr(theme, bg_role)
+                ratio = contrast_ratio(fg, bg)
+                assert ratio >= 4.5, f"{name}: {fg_role} on {bg_role} contrast {ratio:.2f} < 4.5"
+
+
+def test_bundled_fonts_load_properly() -> None:
+    assert "Inter Tight" in load_font(48, display=True).getname()[0]
+    assert "Newsreader" in load_font(48, serif=True).getname()[0]
+    assert "JetBrains Mono" in load_font(20, mono=True).getname()[0]
+    assert "Inter" in load_font(24, bold=True).getname()[0]
+
+
+def test_audio_voice_aliases_and_mixing(tmp_path: Path) -> None:
+    assert resolve_voice(None) is None
+    assert resolve_voice("none") is None
+    assert resolve_voice("uk") == "en-GB-RyanNeural"
+    assert resolve_voice("auto") == "en-US-AndrewMultilingualNeural"
+
+    fake_clip = np.sin(np.linspace(0, 440 * 2 * np.pi * 2.0, SAMPLE_RATE * 2, dtype=np.float32)) * 0.4
+    clips = [fake_clip] * len(SCENE_DURATIONS)
+    durs = compute_scene_durations(clips, SCENE_DURATIONS)
+    assert len(durs) == 6
+    assert all(sec >= base for (_, sec), (_, base) in zip(durs, SCENE_DURATIONS))
+
+    short_durs = [("hero", 0.6), ("pipeline", 0.6), ("storyboard", 0.6), ("showcase", 0.6), ("architecture", 0.6), ("outro", 0.6)]
+    pcm = mix_studio_audio(short_durs, voice_clips=None)
+    assert pcm.ndim == 2 and pcm.shape[1] == 2
+    assert pcm.dtype == np.int16
+    assert int(np.max(np.abs(pcm))) > 100
+
+
+def test_end_to_end_render_with_audio_mux(tmp_path: Path) -> None:
     info = RepoInfo(
         owner="srg",
         name="tiny-demo",
@@ -103,20 +193,24 @@ def test_end_to_end_fast_render_creates_mp4_and_gif(tmp_path: Path) -> None:
         stars=42,
         forks=5,
         language="Python",
+        runtime_hint="Python 3.10+",
         license_name="MIT",
         html_url="https://github.com/srg/tiny-demo",
         readme_text="- Fast: Renders in seconds.\n- Clean: Zero external ffmpeg binary needed.\n",
     )
     script = build_heuristic_script(info)
     config = RenderConfig(
-        width=320,
-        height=180,
+        width=480,
+        height=270,
         fps=4,
         theme="carbon",
         aspect="16:9",
         output_dir=tmp_path,
         output_format="both",
-        gif_width=240,
+        gif_width=320,
+        gif_fps=6,
+        enable_audio=True,
+        voice=None,  # offline deterministic SFX test
         file_stem="demo",
     )
 
@@ -125,6 +219,40 @@ def test_end_to_end_fast_render_creates_mp4_and_gif(tmp_path: Path) -> None:
     assert result.gif_path is not None and result.gif_path.is_file()
     assert result.mp4_path.stat().st_size > 1_000
     assert result.gif_path.stat().st_size > 1_000
+
+    # Verify muxed audio stream is present inside the MP4
+    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
+    probe = subprocess.run([ffmpeg, "-i", str(result.mp4_path)], capture_output=True, text=True, check=False)
+    assert "Audio: aac" in probe.stderr
+
+
+def test_render_anthropic_and_portrait_smoke(tmp_path: Path) -> None:
+    assert ASPECT_DIMENSIONS["16:9"] == (1920, 1080)
+    assert ASPECT_DIMENSIONS["9:16"] == (1080, 1920)
+    info = RepoInfo(
+        owner="srg",
+        name="calm-film",
+        full_name="srg/calm-film",
+        description="Editorial launch video generator.",
+        language="Python",
+        license_name="MIT",
+        html_url="https://github.com/srg/calm-film",
+    )
+    script = build_heuristic_script(info)
+    cfg = RenderConfig(
+        width=270,
+        height=480,
+        fps=2,
+        theme="anthropic",
+        aspect="9:16",
+        output_dir=tmp_path,
+        output_format="mp4",
+        enable_audio=False,
+        voice=None,
+        file_stem="vertical",
+    )
+    res = render_promo(script, cfg)
+    assert res.mp4_path is not None and res.mp4_path.is_file()
 
 
 def test_render_sanitizes_path_traversal_stem(tmp_path: Path) -> None:
@@ -145,6 +273,9 @@ def test_render_sanitizes_path_traversal_stem(tmp_path: Path) -> None:
         output_dir=tmp_path,
         output_format="gif",
         gif_width=120,
+        gif_fps=4,
+        enable_audio=False,
+        voice=None,
         file_stem="../../escape/bad:name",
     )
 

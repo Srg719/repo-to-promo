@@ -12,7 +12,7 @@ from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 
 from . import __version__
-from .models import AspectRatio, OutputFormat, RenderConfig, ThemeName
+from .models import AspectRatio, OutputFormat, QualityPreset, RenderConfig, ThemeName
 from .renderer import render_promo
 from .scraper import RepoFetchError, fetch_github_repo, load_local_repo, parse_github_url
 from .scriptgen import build_heuristic_script, enhance_with_gemini
@@ -22,7 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Construct the CLI argument parser."""
     parser = argparse.ArgumentParser(
         prog="repo-to-promo",
-        description="Turn any GitHub repository URL or local folder into a 20s launch MP4 and README GIF.",
+        description="Turn any GitHub repo or local folder into a voiced 1080p social MP4 and README-ready GIF.",
     )
     parser.add_argument(
         "target",
@@ -42,7 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--theme",
-        choices=("carbon", "dracula", "frost"),
+        choices=("carbon", "anthropic", "dracula", "frost"),
         default="carbon",
         help="Visual color theme (default: carbon).",
     )
@@ -50,7 +50,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--aspect",
         choices=("16:9", "1:1", "9:16"),
         default="16:9",
-        help="Video aspect ratio: 16:9 (README/X), 1:1 (LinkedIn), 9:16 (Shorts/Reels).",
+        help="Video aspect ratio: 16:9 (YouTube/X/README), 1:1 (LinkedIn), 9:16 (Shorts/Reels).",
+    )
+    parser.add_argument(
+        "--quality",
+        choices=("1080p", "720p"),
+        default="1080p",
+        help="Resolution preset (default: 1080p).",
     )
     parser.add_argument(
         "--format",
@@ -62,8 +68,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--fps",
         type=int,
-        default=24,
-        help="Frames per second for MP4 rendering (default: 24).",
+        default=30,
+        help="Frames per second for MP4 rendering (default: 30).",
+    )
+    parser.add_argument(
+        "--voice",
+        default="auto",
+        help="Voiceover for MP4: auto, uk, female, none, or an edge-tts voice ID (default: auto).",
+    )
+    parser.add_argument(
+        "--no-voice",
+        action="store_true",
+        help="Skip neural voiceover narration (keeps subtle studio SFX bed).",
+    )
+    parser.add_argument(
+        "--no-audio",
+        action="store_true",
+        help="Export a completely silent MP4 with no voiceover or SFX.",
     )
     parser.add_argument(
         "--no-ai",
@@ -119,7 +140,9 @@ def main(argv: list[str] | None = None) -> int:
 
     theme: ThemeName = args.theme
     aspect: AspectRatio = args.aspect
+    quality: QualityPreset = args.quality
     output_format: OutputFormat = args.output_format
+    voice_opt: str | None = None if (args.no_voice or args.no_audio) else args.voice
 
     config = RenderConfig.from_aspect(
         aspect=aspect,
@@ -127,8 +150,16 @@ def main(argv: list[str] | None = None) -> int:
         output_dir=args.out,
         output_format=output_format,
         fps=args.fps,
+        quality=quality,
+        enable_audio=not args.no_audio,
+        voice=voice_opt,
         file_stem=args.name,
     )
+
+    if config.enable_audio and voice_opt and output_format in ("both", "mp4"):
+        console.print(f"[dim]Audio: voiceover ({voice_opt}) + studio SFX bed.[/dim]")
+    elif config.enable_audio and output_format in ("both", "mp4"):
+        console.print("[dim]Audio: subtle studio SFX bed (voiceover disabled).[/dim]")
 
     with Progress(
         SpinnerColumn(),
@@ -138,20 +169,24 @@ def main(argv: list[str] | None = None) -> int:
         TimeElapsedColumn(),
         console=console,
     ) as progress:
-        task_id = progress.add_task(f"Rendering {aspect} ({theme})", total=100)
+        task_id = progress.add_task(f"Rendering {config.width}x{config.height} ({theme})", total=100)
 
         def on_frame(done: int, total: int) -> None:
             progress.update(task_id, total=total, completed=done)
 
         result = render_promo(script, config, progress_cb=on_frame)
 
-    lines = [f"[bold green]Done![/bold green] Rendered {result.total_frames} frames ({result.duration_sec:.1f}s)."]
+    lines = [
+        f"[bold green]Done![/bold green] Rendered {result.total_frames} frames "
+        f"({result.duration_sec:.1f}s · {config.width}×{config.height} · {config.fps} fps)."
+    ]
     if result.mp4_path and result.mp4_path.exists():
         mb = result.mp4_path.stat().st_size / (1024 * 1024)
-        lines.append(f"  MP4: [cyan]{result.mp4_path}[/cyan] ({mb:.2f} MB)")
+        audio_tag = "voiced + SFX" if result.voiced else ("SFX only" if config.enable_audio else "silent")
+        lines.append(f"  Social MP4: [cyan]{result.mp4_path}[/cyan] ({mb:.2f} MB · {audio_tag})")
     if result.gif_path and result.gif_path.exists():
         mb = result.gif_path.stat().st_size / (1024 * 1024)
-        lines.append(f"  GIF: [cyan]{result.gif_path}[/cyan] ({mb:.2f} MB)")
+        lines.append(f"  GitHub GIF: [cyan]{result.gif_path}[/cyan] ({mb:.2f} MB · 2-pass palette)")
 
     console.print(Panel("\n".join(lines), title="repo-to-promo", border_style="green"))
 
